@@ -16,6 +16,7 @@ using RestSharp;
 using System.Diagnostics;
 using System.Globalization;
 using System.Text.RegularExpressions;
+using Apps.Gitlab.Extensions;
 using Commit = GitLabApiClient.Models.Commits.Responses.Commit;
 
 namespace Apps.Gitlab;
@@ -54,8 +55,7 @@ public class BlackbirdGitlabClient : BlackBirdRestClient
         _authenticationCredentials = authenticationCredentialsProviders;
         BaseUrl = GetBaseUrl(authenticationCredentialsProviders);
         _retryPolicy = Policy
-            .HandleResult<RestResponse>(response =>
-                response.StatusCode == HttpStatusCode.TooManyRequests || IsRetryableTransportFailure(response))
+            .HandleResult<RestResponse>(response => response.IsRetryable())
             .WaitAndRetryAsync(
                 RetryCount,
                 (retryAttempt, result, _) =>
@@ -329,7 +329,7 @@ public class BlackbirdGitlabClient : BlackBirdRestClient
     
     protected override Exception ConfigureErrorException(RestResponse response)
     {
-        if (IsTransportFailure(response))
+        if (response.IsTransportFailure())
             return new PluginApplicationException(
                 $"Could not reach GitLab for {response.Request.Method.ToString().ToUpperInvariant()} " +
                 $"{response.Request.Resource}: {response.ErrorException?.GetBaseException().Message ?? response.ErrorMessage}");
@@ -343,14 +343,6 @@ public class BlackbirdGitlabClient : BlackBirdRestClient
             _ => new PluginApplicationException(message)
         };
     }
-
-    private static bool IsTransportFailure(RestResponse response)
-        => response.StatusCode == 0 && response.ResponseStatus is ResponseStatus.Error or ResponseStatus.TimedOut;
-
-    private static bool IsRetryableTransportFailure(RestResponse response)
-        => response.StatusCode == 0 &&
-           response.ResponseStatus == ResponseStatus.Error &&
-           response.Request.Method == Method.Get;
 
     private static string NormalizeApiResource(string resource)
     {
