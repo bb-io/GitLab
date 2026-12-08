@@ -32,6 +32,14 @@ public class PushPollingList : BaseInvocable
     private readonly BlackbirdGitlabClient _client;
     private readonly Func<DateTimeOffset> _utcNow;
 
+    public PushPollingList(InvocationContext invocationContext)
+    : this(
+        invocationContext,
+        new BlackbirdGitlabClient(
+            invocationContext.AuthenticationCredentialsProviders),
+        () => DateTimeOffset.UtcNow)
+    {
+    }
     internal PushPollingList(
         InvocationContext invocationContext,
         BlackbirdGitlabClient client,
