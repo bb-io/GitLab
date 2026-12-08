@@ -32,12 +32,6 @@ public class PushPollingList : BaseInvocable
     private readonly BlackbirdGitlabClient _client;
     private readonly Func<DateTimeOffset> _utcNow;
 
-    public PushPollingList(InvocationContext invocationContext)
-        : this(invocationContext, new BlackbirdGitlabClient(
-            invocationContext.AuthenticationCredentialsProviders), () => DateTimeOffset.UtcNow)
-    {
-    }
-
     internal PushPollingList(
         InvocationContext invocationContext,
         BlackbirdGitlabClient client,
@@ -302,7 +296,7 @@ public class PushPollingList : BaseInvocable
 
                 var matchedPaths = new List<string>();
                 var seenPaths = new HashSet<string>(StringComparer.Ordinal);
-                var incompleteDiff = false;
+                
                 foreach (var commit in commits)
                 {
                     EnsureWithinScanLimit(scanStopwatch);
@@ -325,12 +319,6 @@ public class PushPollingList : BaseInvocable
                         DiffPageSafetyLimit,
                         MaximumScanDuration - scanStopwatch.Elapsed);
 
-                    if (diffs.Any(diff => diff.Collapsed == true || diff.TooLarge == true))
-                    {
-                        incompleteDiff = true;
-                        break;
-                    }
-
                     if (diffs.Any(diff =>
                             string.IsNullOrWhiteSpace(diff.NewPath) ||
                             diff.NewFile is null ||
@@ -350,13 +338,6 @@ public class PushPollingList : BaseInvocable
                     }
                 }
 
-                if (incompleteDiff)
-                {
-                    InvocationContext.Logger?.LogWarning(
-                        "Skipping GitLab push event {0} for project {1}; commit diff was collapsed or too large.",
-                        [pushEvent.Id, pushEvent.ProjectId]);
-                    return;
-                }
                 if (matchedPaths.Count == 0)
                     return;
 
