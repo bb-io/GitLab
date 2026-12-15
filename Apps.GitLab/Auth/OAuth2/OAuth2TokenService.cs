@@ -14,7 +14,7 @@ public class OAuth2TokenService(InvocationContext invocationContext)
     : BaseInvocable(invocationContext), IOAuth2TokenService, ITokenRefreshable
 {
     private const string ExpiresAtKeyName = "expires_at";
-    private const int ExpireMinutesBuffer = 115;    // temp
+    private const int ExpireMinutesBuffer = 10;
 
     public bool IsRefreshToken(Dictionary<string, string> values)
     {
@@ -22,6 +22,8 @@ public class OAuth2TokenService(InvocationContext invocationContext)
                DateTime.UtcNow.AddMinutes(ExpireMinutesBuffer) > DateTime.Parse(expireValue, CultureInfo.InvariantCulture);
     }
 
+    // Access token lifetime - 2 hrs
+    // https://docs.gitlab.com/api/rest/authentication/#oauth-20-tokens
     public int? GetRefreshTokenExprireInMinutes(Dictionary<string, string> values)
     {
         if (!values.TryGetValue(ExpiresAtKeyName, out var expireValue))
