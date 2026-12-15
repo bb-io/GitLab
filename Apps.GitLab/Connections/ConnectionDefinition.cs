@@ -1,4 +1,5 @@
 ﻿using Apps.GitLab.Constants;
+using Apps.Gitlab.Extensions;
 using Blackbird.Applications.Sdk.Common.Authentication;
 using Blackbird.Applications.Sdk.Common.Connections;
 
@@ -60,12 +61,7 @@ public class ConnectionDefinition : IConnectionDefinition
             .Select(x => new AuthenticationCredentialsProvider(x.Key, x.Value))
             .ToList();
 
-        var connectionType = values[nameof(ConnectionPropertyGroup)] switch
-        {
-            var ct when ConnectionTypes.SupportedConnectionTypes.Contains(ct) => ct,
-            _ => throw new Exception($"Unknown connection type: {values[nameof(ConnectionPropertyGroup)]}")
-        };
-
+        string connectionType = values.GetConnectionType();
         providers.Add(new AuthenticationCredentialsProvider(CredNames.ConnectionType, connectionType));
 
         var authorizationToken = GetAuthorizationToken(values);
