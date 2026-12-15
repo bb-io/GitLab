@@ -1,37 +1,38 @@
-﻿using Apps.GitLab.Constants;
+﻿using System.Globalization;
+using Apps.GitLab.Constants;
 using Blackbird.Applications.Sdk.Common;
 using Blackbird.Applications.Sdk.Common.Authentication;
 using Blackbird.Applications.Sdk.Common.Authentication.OAuth2;
-using Blackbird.Applications.Sdk.Common.Connections;
 using Blackbird.Applications.Sdk.Common.Invocation;
 using Microsoft.AspNetCore.WebUtilities;
 using System.Text.Json;
+using Apps.Gitlab.Extensions;
 
 namespace Apps.Gitlab.Auth.OAuth2;
 
-public class OAuth2TokenService : BaseInvocable, IOAuth2TokenService, ITokenRefreshable
+public class OAuth2TokenService(InvocationContext invocationContext)
+    : BaseInvocable(invocationContext), IOAuth2TokenService, ITokenRefreshable
 {
     private const string ExpiresAtKeyName = "expires_at";
-
-    public OAuth2TokenService(InvocationContext invocationContext) : base(invocationContext)
-    {
-    }
+    private const int ExpireMinutesBuffer = 10;
 
     public bool IsRefreshToken(Dictionary<string, string> values)
-        => values.TryGetValue(ExpiresAtKeyName, out var expireValue) &&
-           DateTime.UtcNow > DateTime.Parse(expireValue);
+    {
+        return values.TryGetValue(ExpiresAtKeyName, out var expireValue) &&
+               DateTime.UtcNow.AddMinutes(ExpireMinutesBuffer) > DateTime.Parse(expireValue, CultureInfo.InvariantCulture);
+    }
 
     public int? GetRefreshTokenExprireInMinutes(Dictionary<string, string> values)
     {
         if (!values.TryGetValue(ExpiresAtKeyName, out var expireValue))
             return null;
 
-        if (!DateTime.TryParse(expireValue, out var expireDate))
+        if (!DateTime.TryParse(expireValue, CultureInfo.InvariantCulture, out var expireDate))
             return null;
 
         var difference = expireDate - DateTime.UtcNow;
 
-        return (int)difference.TotalMinutes - 5;
+        return (int)difference.TotalMinutes - ExpireMinutesBuffer;
     }
 
     public async Task<Dictionary<string, string>> RefreshToken(
@@ -40,13 +41,13 @@ public class OAuth2TokenService : BaseInvocable, IOAuth2TokenService, ITokenRefr
     {
         const string grantType = "refresh_token";
 
-        var connectionType = GetConnectionType(values);
+        string connectionType = values.GetConnectionType();
 
         var bodyParameters = new Dictionary<string, string>
         {
             { "grant_type", grantType },
-            { "client_id", GetClientId(values, connectionType) },
-            { "client_secret", GetClientSecret(values, connectionType) },
+            { "client_id", values.GetClientId(connectionType) },
+            { "client_secret", values.GetClientSecret(connectionType) },
             { "refresh_token", values["refresh_token"] },
             { "redirect_uri", $"{InvocationContext.UriInfo.BridgeServiceUrl.ToString().TrimEnd('/')}/AuthorizationCode" },
         };
@@ -61,15 +62,13 @@ public class OAuth2TokenService : BaseInvocable, IOAuth2TokenService, ITokenRefr
         Dictionary<string, string> values,
         CancellationToken cancellationToken)
     {
-        const string grantType = "authorization_code";
-
-        var connectionType = GetConnectionType(values);
+        string connectionType = values.GetConnectionType();
 
         var bodyParameters = new Dictionary<string, string>
         {
-            { "grant_type", grantType },
-            { "client_id", GetClientId(values, connectionType) },
-            { "client_secret", GetClientSecret(values, connectionType) },
+            { "grant_type", "authorization_code" },
+            { "client_id", values.GetClientId(connectionType) },
+            { "client_secret", values.GetClientSecret(connectionType) },
             { "code", code },
             { "redirect_uri", $"{InvocationContext.UriInfo.BridgeServiceUrl.ToString().TrimEnd('/')}/AuthorizationCode" },
         };
@@ -85,7 +84,7 @@ public class OAuth2TokenService : BaseInvocable, IOAuth2TokenService, ITokenRefr
         throw new NotImplementedException();
     }
 
-    private async Task<Dictionary<string, string>> RequestToken(
+    private static async Task<Dictionary<string, string>> RequestToken(
         string tokenUrl,
         Dictionary<string, string> bodyParameters,
         CancellationToken cancellationToken)
@@ -112,18 +111,9 @@ public class OAuth2TokenService : BaseInvocable, IOAuth2TokenService, ITokenRefr
 
         var expiresIn = int.Parse(expiresInValue);
         var expiresAt = utcNow.AddSeconds(expiresIn);
-        resultDictionary[ExpiresAtKeyName] = expiresAt.ToString();
+        resultDictionary[ExpiresAtKeyName] = expiresAt.ToString(CultureInfo.InvariantCulture);
 
         return resultDictionary!;
-    }
-
-    private static string GetConnectionType(Dictionary<string, string> values)
-    {
-        var connectionType = values[nameof(ConnectionPropertyGroup)];
-
-        return ConnectionTypes.SupportedConnectionTypes.Contains(connectionType)
-            ? connectionType
-            : throw new Exception($"Unsupported connection type: {connectionType}");
     }
 
     private static string GetTokenEndpoint(Dictionary<string, string> values, string connectionType)
@@ -133,26 +123,6 @@ public class OAuth2TokenService : BaseInvocable, IOAuth2TokenService, ITokenRefr
             ConnectionTypes.OAuth => "https://gitlab.com/oauth/token",
             ConnectionTypes.OAuthSelfManaged => $"{OAuth2UrlHelper.GetSelfManagedBaseUrl(values)}/oauth/token",
             _ => throw new Exception($"Unsupported connection type for OAuth token exchange: {connectionType}")
-        };
-    }
-
-    private static string GetClientId(Dictionary<string, string> values, string connectionType)
-    {
-        return connectionType switch
-        {
-            ConnectionTypes.OAuth => ApplicationConstants.ClientId,
-            ConnectionTypes.OAuthSelfManaged => values[CredNames.ClientId],
-            _ => throw new Exception($"Unsupported connection type for OAuth client id: {connectionType}")
-        };
-    }
-
-    private static string GetClientSecret(Dictionary<string, string> values, string connectionType)
-    {
-        return connectionType switch
-        {
-            ConnectionTypes.OAuth => ApplicationConstants.ClientSecret,
-            ConnectionTypes.OAuthSelfManaged => values[CredNames.ClientSecret],
-            _ => throw new Exception($"Unsupported connection type for OAuth client secret: {connectionType}")
         };
     }
 }
