@@ -1,25 +1,21 @@
 ﻿using Apps.GitLab.Constants;
+using Apps.Gitlab.Extensions;
 using Blackbird.Applications.Sdk.Common;
 using Blackbird.Applications.Sdk.Common.Authentication.OAuth2;
-using Blackbird.Applications.Sdk.Common.Connections;
 using Blackbird.Applications.Sdk.Common.Invocation;
 using Microsoft.AspNetCore.WebUtilities;
 
 namespace Apps.Gitlab.Auth.OAuth2;
 
-public class OAuth2AuthorizeService : BaseInvocable, IOAuth2AuthorizeService
+public class OAuth2AuthorizeService(InvocationContext invocationContext) : BaseInvocable(invocationContext), IOAuth2AuthorizeService
 {
-    public OAuth2AuthorizeService(InvocationContext invocationContext) : base(invocationContext)
-    {
-    }
-
     public string GetAuthorizationUrl(Dictionary<string, string> values)
     {
         string bridgeOauthUrl = $"{InvocationContext.UriInfo.BridgeServiceUrl.ToString().TrimEnd('/')}/oauth";
 
-        var connectionType = GetConnectionType(values);
+        string connectionType = values.GetConnectionType();
         var authorizationUrl = GetAuthorizationEndpoint(values, connectionType);
-        var clientId = GetClientId(values, connectionType);
+        string clientId = values.GetClientId(connectionType);
 
         var parameters = new Dictionary<string, string>
         {
@@ -35,31 +31,12 @@ public class OAuth2AuthorizeService : BaseInvocable, IOAuth2AuthorizeService
         return QueryHelpers.AddQueryString(bridgeOauthUrl, parameters);
     }
 
-    private static string GetConnectionType(Dictionary<string, string> values)
-    {
-        var connectionType = values[nameof(ConnectionPropertyGroup)];
-
-        return ConnectionTypes.SupportedConnectionTypes.Contains(connectionType)
-            ? connectionType
-            : throw new Exception($"Unsupported connection type: {connectionType}");
-    }
-
     private static string GetAuthorizationEndpoint(Dictionary<string, string> values, string connectionType)
     {
         return connectionType switch
         {
             ConnectionTypes.OAuth => "https://gitlab.com/oauth/authorize",
             ConnectionTypes.OAuthSelfManaged => $"{OAuth2UrlHelper.GetSelfManagedBaseUrl(values)}/oauth/authorize",
-            _ => throw new Exception($"Unsupported connection type for OAuth authorization: {connectionType}")
-        };
-    }
-
-    private static string GetClientId(Dictionary<string, string> values, string connectionType)
-    {
-        return connectionType switch
-        {
-            ConnectionTypes.OAuth => ApplicationConstants.ClientId,
-            ConnectionTypes.OAuthSelfManaged => values[CredNames.ClientId],
             _ => throw new Exception($"Unsupported connection type for OAuth authorization: {connectionType}")
         };
     }
