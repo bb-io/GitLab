@@ -261,6 +261,30 @@ public class RepositoryConfigurationTests
     }
 
     [TestMethod]
+    public async Task ConfigurationActionsReturnOptionalPollingIntervalAndSkipInvalidValues()
+    {
+        var valid = Entry(101);
+        valid["minPollingIntervalMinutes"] = 360;
+        var invalid = new[] { "0", "-1", "1.5", "\"60\"", "null", "true", "2147483648" }
+            .Select((value, index) =>
+            {
+                var entry = Entry(300 + index);
+                entry["minPollingIntervalMinutes"] = JsonNode.Parse(value);
+                return entry;
+            }).ToArray();
+        var fixture = new Fixture([valid, Entry(202), ..invalid]);
+
+        var found = await fixture.Actions.Search(ActionRepository, ActionBranch, ActionPath, new());
+
+        Assert.HasCount(2, found.Configurations);
+        Assert.AreEqual(360, found.Configurations[0].MinPollingIntervalMinutes);
+        Assert.IsNull(found.Configurations[1].MinPollingIntervalMinutes);
+        Assert.AreEqual(invalid.Length, fixture.Warnings.Count(warning => warning.Contains("'minPollingIntervalMinutes'")));
+        var result = await fixture.Actions.Get(ActionRepository, ActionBranch, ActionPath, new() { SearchRepositoryId = "101" });
+        Assert.AreEqual(360, result.MinPollingIntervalMinutes);
+    }
+
+    [TestMethod]
     public async Task SearchAcceptsDeepNestedMetadataAndFindsItsScalarValue()
     {
         var entry = Entry(101).ToJsonString();
@@ -365,6 +389,95 @@ public class RepositoryConfigurationTests
     }
 
     [TestMethod]
+    public async Task CustomIntervalBatchesPushesInOneFlightWithoutAdvancingSkippedScans()
+    {
+        var entry = Entry(101);
+        entry["minPollingIntervalMinutes"] = 360;
+        var fixture = new Fixture(entry);
+        fixture.Route = (_, path) => path == "/projects/101/events"
+            ? Json(new[] { Push(101, 10, "main"), Push(101, 20, "main", Baseline.AddHours(5)) })
+            : null;
+        var baseline = await fixture.Poll();
+        Assert.IsFalse(baseline.FlyBird);
+        var savedMemory = JsonSerializer.Serialize(baseline.Memory);
+        var requestCount = fixture.RequestPaths.Count;
+
+        fixture.Now = Baseline.AddMinutes(355);
+        var skipped = await fixture.Poll(baseline.Memory);
+
+        Assert.IsFalse(skipped.FlyBird);
+        Assert.IsNull(skipped.Result);
+        Assert.AreEqual(savedMemory, JsonSerializer.Serialize(skipped.Memory));
+        Assert.AreEqual(requestCount + 1, fixture.RequestPaths.Count);
+        Assert.AreEqual("/projects/900/repository/files/settings/blackbird.json/raw", fixture.RequestPaths.Last());
+
+        fixture.Now = Baseline.AddHours(6);
+        var due = await fixture.Poll(skipped.Memory);
+
+        Assert.IsTrue(due.FlyBird);
+        Assert.IsNotNull(due.Result);
+        var flight = due.Result.Single();
+        Assert.AreEqual(360, flight.MinPollingIntervalMinutes);
+        CollectionAssert.AreEqual(new[] { Baseline.AddHours(5).UtcDateTime, PushTime.UtcDateTime },
+            flight.Pushes.Select(push => push.PushTime).ToArray());
+
+        fixture.Now = Baseline.AddHours(6).AddMinutes(5);
+        var waiting = await fixture.Poll(due.Memory);
+        Assert.AreEqual(1, fixture.RequestPaths.Count(path => path == "/projects/101/events"));
+
+        fixture.Now = Baseline.AddHours(12);
+        var empty = await fixture.Poll(waiting.Memory);
+        Assert.IsFalse(empty.FlyBird);
+        Assert.AreEqual(fixture.Now, empty.Memory!.Repositories[101].Watches.Single().LastCompletedScanUtc);
+        Assert.AreEqual(2, fixture.CompareRequestCount);
+    }
+
+    [TestMethod]
+    public async Task ChangingIntervalPreservesPendingPushesAndOtherMasksUseTheBirdSchedule()
+    {
+        var entry = Entry(101);
+        entry["minPollingIntervalMinutes"] = 60;
+        var fixture = new Fixture(entry, Entry(101, mask: "alternate/[LOCALE].po"));
+        fixture.Route = (_, path) => path.EndsWith("/diff")
+            ? Json(new[] { Diff("locales/en.po"), Diff("alternate/en.po") })
+            : null;
+        var baseline = await fixture.Poll();
+        fixture.Now = Baseline.AddMinutes(5);
+        var first = await fixture.Poll(baseline.Memory);
+        Assert.AreEqual("alternate/en.po", first.Result!.Single().SourceFilePath);
+        Assert.AreEqual(Baseline, first.Memory!.Repositories[101].Watches.Single(w => w.FileMask == Mask).LastCheckedUtc);
+
+        entry["minPollingIntervalMinutes"] = 8;
+        fixture.Now = Baseline.AddMinutes(10);
+        var second = await fixture.Poll(first.Memory);
+        Assert.AreEqual("locales/en.po", second.Result!.Single().SourceFilePath);
+
+        entry.Remove("minPollingIntervalMinutes");
+        fixture.Now = Baseline.AddMinutes(15);
+        var third = await fixture.Poll(second.Memory);
+        Assert.IsFalse(third.FlyBird);
+        Assert.IsTrue(third.Memory!.Repositories[101].Watches.All(watch => watch.LastCompletedScanUtc == fixture.Now));
+    }
+
+    [TestMethod]
+    public async Task FailedScheduledScanRetriesOnNextBirdPoll()
+    {
+        var entry = Entry(101);
+        entry["minPollingIntervalMinutes"] = 60;
+        var fixture = new Fixture(entry);
+        var baseline = await fixture.Poll();
+        fixture.Now = Baseline.AddHours(1);
+        fixture.Files.UploadFailure = new PluginApplicationException("Metadata storage is unavailable.");
+        var failed = await fixture.Poll(baseline.Memory);
+        Assert.IsFalse(failed.FlyBird);
+
+        fixture.Files.UploadFailure = null;
+        fixture.Now = fixture.Now.AddMinutes(5);
+        var retry = await fixture.Poll(failed.Memory);
+        Assert.AreEqual(101, retry.Result!.Single().RepositoryId);
+    }
+
+    [TestMethod]
     public async Task FlightLimitStopsChecksAndOldestRepositoryResumesFromSerializedMemory()
     {
         var masks = Enumerable.Range(1, 21).Select(number => $"files/{number:D2}-[LOCALE].po").ToArray();
@@ -460,8 +573,8 @@ public class RepositoryConfigurationTests
         fixture.Route = (_, path) => path switch
         {
             "/projects/101/events" => Json(new[] { Push(101, 20, "main"), Push(101, 10, "main"), Push(101, 5, "release") }),
-            "/projects/101/repository/compare" when failCompare && fixture.CompareRequestCount == 2 =>
-                GitLabTestData.Json("{}", HttpStatusCode.ServiceUnavailable),
+            "/projects/101/repository/compare" when failCompare && fixture.RequestUris.Last().Query.Contains("to=after-10") =>
+                GitLabTestData.WithHeader(GitLabTestData.Json("{}", HttpStatusCode.ServiceUnavailable), "Retry-After", "0"),
             _ => null
         };
         var baseline = await fixture.Poll();
@@ -618,10 +731,10 @@ public class RepositoryConfigurationTests
             ["metadata"] = JsonNode.Parse("""{"workflow":[{"department":"Localization Team","priority":3}]}""")
         };
 
-    private static object Push(int projectId, long eventId, string branch)
+    private static object Push(int projectId, long eventId, string branch, DateTimeOffset? createdAt = null)
         => new
         {
-            id = eventId, project_id = projectId, created_at = PushTime, author_id = 70,
+            id = eventId, project_id = projectId, created_at = createdAt ?? PushTime, author_id = 70,
             push_data = new { commit_count = 1, action = "pushed", ref_type = "branch", @ref = branch,
                 commit_from = "before", commit_to = $"after-{eventId}" }
         };

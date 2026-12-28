@@ -226,6 +226,7 @@ Store a JSON array in one GitLab repository and select its repository, branch, a
     "sourceLocale": "en",
     "targetLocales": ["fr", "pt_BR"],
     "enabled": true,
+    "minPollingIntervalMinutes": 360,
     "metadata": {
       "workflow": { "team": "Localization" },
       "labels": ["website", "priority"]
