@@ -145,6 +145,18 @@ internal sealed class RepositoryConfigurationReader(
             return false;
         }
 
+        int? minPollingIntervalMinutes = null;
+        if (entry.TryGetProperty("minPollingIntervalMinutes", out var interval))
+        {
+            if (interval.ValueKind != JsonValueKind.Number || !interval.TryGetInt32(out var minutes) || minutes <= 0)
+            {
+                error = "'minPollingIntervalMinutes' must be a positive integer.";
+                return false;
+            }
+
+            minPollingIntervalMinutes = minutes;
+        }
+
         var metadata = Get(entry, "metadata");
         if (metadata.ValueKind != JsonValueKind.Object)
         {
@@ -160,7 +172,8 @@ internal sealed class RepositoryConfigurationReader(
         }
 
         configuration = new RepositoryConfiguration(key, entryNumber, sourceLocale,
-            targets.EnumerateArray().Select(ReadText).ToList(), enabled.GetBoolean(), sourcePath, metadata.Clone());
+            targets.EnumerateArray().Select(ReadText).ToList(), enabled.GetBoolean(), minPollingIntervalMinutes,
+            sourcePath, metadata.Clone());
         error = string.Empty;
         return true;
     }
@@ -181,6 +194,7 @@ internal sealed class RepositoryConfigurationReader(
         output.SourceLocale = configuration.SourceLocale;
         output.TargetLocales = configuration.TargetLocales;
         output.Enabled = configuration.Enabled;
+        output.MinPollingIntervalMinutes = configuration.MinPollingIntervalMinutes;
         output.SourceFilePath = configuration.SourceFilePath;
         output.Metadata = metadataFile;
         return output;

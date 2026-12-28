@@ -79,6 +79,9 @@ public class RepositoryConfigurationOutput
 
     public bool Enabled { get; set; }
 
+    [Display("Minimum polling interval (minutes)", Description = "Minimum wait after a successful check. The next check may happen later depending on the Bird's schedule and how many entries are ahead of this one.")]
+    public int? MinPollingIntervalMinutes { get; set; }
+
     [Display("Source file path")]
     public string SourceFilePath { get; set; } = string.Empty;
 
@@ -99,5 +102,6 @@ internal sealed record RepositoryConfiguration(
     string SourceLocale,
     List<string> TargetLocales,
     bool Enabled,
+    int? MinPollingIntervalMinutes,
     string SourceFilePath,
     JsonElement Metadata);

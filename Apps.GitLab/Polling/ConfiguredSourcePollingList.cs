@@ -37,7 +37,7 @@ public class ConfiguredSourcePollingList : BaseInvocable
     }
 
     [PollingEvent("On source files modified across repositories",
-        Description = "Starts a flight when a source file in the configuration is modified")]
+        Description = "Starts one flight per configuration entry with source file changes. Each entry can set a minimum polling interval. Actual checks may occur later.")]
     [MultipleEvents]
     public async Task<PollingEventResponse<ConfiguredSourcePollingMemory, List<ConfiguredSourcePollingOutput>>>
         OnSourceFilesModifiedAcrossRepos(
@@ -63,37 +63,43 @@ public class ConfiguredSourcePollingList : BaseInvocable
             ConfigurationPath = file.FilePath
         };
         var groups = entries.Where(entry => entry.Enabled).GroupBy(entry => entry.Key.RepositoryId);
-        var entriesByKey = new Dictionary<ConfigurationKey, RepositoryConfiguration>();
+        var dueByRepository = new Dictionary<int, List<(ConfiguredWatchMemory Watch, RepositoryConfiguration Entry)>>();
         foreach (var group in groups)
         {
             var oldRepository = previous?.Repositories.GetValueOrDefault(group.Key);
             var oldWatches = oldRepository?.Watches.ToDictionary(watch => (watch.Branch, watch.FileMask));
             var newRepository = new ConfiguredRepositoryMemory { LastCheckedUtc = oldRepository?.LastCheckedUtc };
             memory.Repositories.Add(group.Key, newRepository);
+            var due = new List<(ConfiguredWatchMemory Watch, RepositoryConfiguration Entry)>();
 
             foreach (var entry in group)
             {
                 var key = entry.Key;
-                entriesByKey.Add(key, entry);
                 var oldWatch = oldWatches?.GetValueOrDefault((key.Branch, key.FileMask));
-                newRepository.Watches.Add(CopyWatch(entry, oldWatch, upper));
+                var watch = CopyWatch(entry, oldWatch, upper);
+                newRepository.Watches.Add(watch);
+                if (IsDue(watch, entry.MinPollingIntervalMinutes, upper))
+                    due.Add((watch, entry));
             }
+
+            if (due.Count > 0)
+                dueByRepository.Add(group.Key, due);
         }
 
         var flights = new List<ConfiguredSourcePollingOutput>();
-        foreach (var (projectId, projectMemory) in memory.Repositories
-                     .OrderBy(pair => pair.Value.LastCheckedUtc).ThenBy(pair => pair.Key))
+        foreach (var (projectId, due) in dueByRepository
+                     .OrderBy(pair => memory.Repositories[pair.Key].LastCheckedUtc).ThenBy(pair => pair.Key))
         {
             token.ThrowIfCancellationRequested();
-            projectMemory.LastCheckedUtc = upper;
+            memory.Repositories[projectId].LastCheckedUtc = upper;
             var scan = new ConfiguredRepositoryScan(_client, projectId, upper,
-                projectMemory.Watches.Min(ScanLowerBound), Warn, token);
+                due.Min(item => ScanLowerBound(item.Watch)), Warn, token);
             if (!await scan.CheckRepository())
                 continue;
 
-            foreach (var watch in projectMemory.Watches.OrderBy(watch => watch.LastCheckedUtc)
-                         .ThenBy(watch => watch.Branch, StringComparer.Ordinal)
-                         .ThenBy(watch => watch.FileMask, StringComparer.Ordinal))
+            foreach (var (watch, entry) in due.OrderBy(item => item.Watch.LastCheckedUtc)
+                         .ThenBy(item => item.Watch.Branch, StringComparer.Ordinal)
+                         .ThenBy(item => item.Watch.FileMask, StringComparer.Ordinal))
             {
                 token.ThrowIfCancellationRequested();
                 watch.LastCheckedUtc = upper;
@@ -106,7 +112,6 @@ public class ConfiguredSourcePollingList : BaseInvocable
                     var (pushes, completedEvents) = await GetMatchingPushes(scan, watch, upper);
                     if (pushes.Count > 0)
                     {
-                        var entry = entriesByKey[new ConfigurationKey(projectId, watch.Branch, watch.FileMask)];
                         var output = new ConfiguredSourcePollingOutput { Pushes = pushes };
                         await _reader.ToOutput(entry, output);
                         flights.Add(output);
@@ -167,6 +172,16 @@ public class ConfiguredSourcePollingList : BaseInvocable
             LastCompletedScanUtc = previous.LastCompletedScanUtc,
             RecentEvents = new Dictionary<long, DateTimeOffset>(previous.RecentEvents)
         };
+    }
+
+    private static bool IsDue(ConfiguredWatchMemory watch, int? intervalMinutes, DateTimeOffset upper)
+    {
+        // Validate new sources immediately, then measure the interval from the last successful scan.
+        if (intervalMinutes is null || (watch.LastCompletedScanUtc is null && watch.ActiveSinceUtc == upper))
+            return true;
+
+        var lastScan = watch.LastCompletedScanUtc ?? watch.ActiveSinceUtc;
+        return upper - lastScan >= TimeSpan.FromMinutes(intervalMinutes.Value);
     }
 
     private static DateTimeOffset ScanLowerBound(ConfiguredWatchMemory watch)
