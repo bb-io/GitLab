@@ -5,6 +5,7 @@ using System.Text.Json;
 using Apps.Gitlab;
 using Blackbird.Applications.Sdk.Common.Exceptions;
 using Blackbird.Applications.SDK.Extensions.FileManagement.Interfaces;
+using Newtonsoft.Json.Linq;
 using RestSharp;
 
 namespace Apps.GitLab.Configuration;
@@ -176,6 +177,33 @@ internal sealed class RepositoryConfigurationReader(
             sourcePath, metadata.Clone());
         error = string.Empty;
         return true;
+    }
+
+    internal async Task<string?> GetRepositoryNameWithNamespace(int projectId, CancellationToken cancellationToken = default)
+    {
+        var request = client.CreateRequest($"/projects/{projectId}", Method.Get);
+        var response = await client.ExecuteWithErrorHandling(request, cancellationToken,
+            HttpStatusCode.NotFound, HttpStatusCode.Forbidden);
+        if (!response.IsSuccessStatusCode)
+        {
+            warn(response.StatusCode == HttpStatusCode.Forbidden
+                ? $"No read permission for repository {projectId}."
+                : $"Repository {projectId} was not found or is inaccessible.");
+            return null;
+        }
+
+        return JObject.Parse(response.Content ?? string.Empty).Value<string>("path_with_namespace")
+            ?? throw new PluginApplicationException($"GitLab project {projectId} response omitted path_with_namespace.");
+    }
+
+    internal async Task<RepositoryConfigurationDetails> ToDetails(RepositoryConfiguration configuration)
+    {
+        var output = new RepositoryConfigurationDetails
+        {
+            RepositoryNameWithNamespace = await GetRepositoryNameWithNamespace(configuration.Key.RepositoryId)
+        };
+        await ToOutput(configuration, output);
+        return output;
     }
 
     internal async Task<RepositoryConfigurationOutput> ToOutput(

@@ -89,6 +89,12 @@ public class RepositoryConfigurationOutput
     public FileReference Metadata { get; set; } = null!;
 }
 
+public class RepositoryConfigurationDetails : RepositoryConfigurationOutput
+{
+    [Display("Repository name with namespace")]
+    public string? RepositoryNameWithNamespace { get; set; }
+}
+
 public class RepositoryConfigurationsOutput
 {
     public List<RepositoryConfigurationOutput> Configurations { get; set; } = [];

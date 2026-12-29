@@ -37,7 +37,7 @@ public class ConfiguredWatchMemory
     public Dictionary<long, DateTimeOffset> RecentEvents { get; set; } = [];
 }
 
-public class ConfiguredSourcePollingOutput : RepositoryConfigurationOutput
+public class ConfiguredSourcePollingOutput : RepositoryConfigurationDetails
 {
     public List<PushPollingOutput> Pushes { get; set; } = [];
 }

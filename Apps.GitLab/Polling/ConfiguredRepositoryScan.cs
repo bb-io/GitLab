@@ -5,7 +5,6 @@ using Apps.Gitlab.Constants;
 using Apps.GitLab.Polling.Models;
 using Blackbird.Applications.Sdk.Common.Exceptions;
 using Newtonsoft.Json;
-using Newtonsoft.Json.Linq;
 using RestSharp;
 
 namespace Apps.GitLab.Polling;
@@ -18,68 +17,11 @@ internal sealed class ConfiguredRepositoryScan(
     Action<string> warn,
     CancellationToken cancellationToken)
 {
-    private readonly Dictionary<string, bool> _branches = new(StringComparer.Ordinal);
-    private readonly Dictionary<(string Branch, string Path), bool> _sources = [];
     private readonly Dictionary<long, List<GitLabCompareCommit>> _pushCommits = [];
     private readonly Dictionary<string, HashSet<string>> _modifiedPaths = new(StringComparer.Ordinal);
     private List<GitLabPushEvent>? _events;
 
-    internal string RepositoryName { get; private set; } = string.Empty;
-
     private string ProjectResource => $"/projects/{projectId}";
-
-    internal async Task<bool> CheckRepository()
-    {
-        var response = await client.ExecuteWithErrorHandling(client.CreateRequest(ProjectResource, Method.Get),
-            cancellationToken, HttpStatusCode.NotFound, HttpStatusCode.Forbidden);
-        if (!response.IsSuccessStatusCode)
-        {
-            warn(response.StatusCode == HttpStatusCode.Forbidden
-                ? $"No read permission for repository {projectId}."
-                : $"Repository {projectId} was not found or is inaccessible.");
-            return false;
-        }
-
-        RepositoryName = JObject.Parse(response.Content ?? string.Empty).Value<string>("path_with_namespace")
-            ?? throw new PluginApplicationException($"GitLab project {projectId} response omitted path_with_namespace.");
-        return true;
-    }
-
-    internal async Task<bool> CheckSource(string branch, string path)
-    {
-        if (!_branches.TryGetValue(branch, out var branchExists))
-        {
-            var branchRequest = client.CreateRequest(
-                $"{ProjectResource}/repository/branches/{Uri.EscapeDataString(branch)}", Method.Get);
-            branchExists = await ResourceExists(branchRequest);
-            _branches.Add(branch, branchExists);
-            if (!branchExists)
-                warn($"Branch '{branch}' does not exist in repository {projectId}.");
-        }
-        if (!branchExists)
-            return false;
-
-        if (!_sources.TryGetValue((branch, path), out var fileExists))
-        {
-            var fileRequest = client.CreateRequest(
-                $"{ProjectResource}/repository/files/{Uri.EscapeDataString(path)}", Method.Head);
-            fileRequest.AddQueryParameter("ref", branch);
-            fileExists = await ResourceExists(fileRequest);
-            _sources.Add((branch, path), fileExists);
-            if (!fileExists)
-                warn($"Source file '{path}' does not exist on branch '{branch}' in repository {projectId}.");
-        }
-        return fileExists;
-    }
-
-    private async Task<bool> ResourceExists(RestRequest request)
-    {
-        var response = await client.ExecuteWithErrorHandling(request, cancellationToken,
-            HttpStatusCode.NotFound, HttpStatusCode.Forbidden);
-        if (response.StatusCode == HttpStatusCode.Forbidden)
-            throw new ConfiguredRepositoryUnavailableException();
-        return response.IsSuccessStatusCode;
-    }
 
     internal async Task<List<GitLabPushEvent>> GetPushEvents()
     {

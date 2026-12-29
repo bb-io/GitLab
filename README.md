@@ -246,11 +246,17 @@ Store a JSON array in one GitLab repository and select its repository, branch, a
 
 The combination of repository ID, branch, and file mask identifies an entry. A repository and branch can have several masks. A mask can also be used on several branches or in several repositories.
 
+**Get repository configuration** and **On source files modified across repositories** return **Repository name with namespace** alongside **Repository ID**. It identifies the configured source repository (for example, `team/website`). If GitLab reports that the repository is missing or inaccessible, the action returns the configuration with a blank repository name and logs a warning.
+
 The event substitutes the source locale for the case-sensitive `[LOCALE]` placeholder. The examples resolve to `locales/en.json` and `locales/en/lc_messages/messages.po`. Branch and source locale must be nonblank. Target locales must be a nonempty array of nonblank values.  Metadata must be a JSON object and can contain nested objects and arrays.
 
 An inaccessible or malformed configuration file fails the read. Invalid entries produce warnings, and every entry in a duplicate group is skipped.
 
-The event checks enabled configurations, starting with the least recently checked repository. It warns when a repository, branch, or source file is missing or inaccessible. Each matching configuration starts one flight containing the pushes and commits that edited its source file. Each poll stops at 20 flights, and later polls use saved progress to pick up remaining checks. Newly enabled or retargeted entries start tracking from the poll that observes the change.
+The event reads the configuration file once per poll. Newly enabled or retargeted entries start tracking from that poll. On later polls, the event checks repositories with entries due for a scan, starting with the least recently checked repository. 
+
+When repository ID is incorrect, the event logs a warning if GitLab reports a missing or inaccessible repository and continues with other repositories. An incorrect branch or path will not not produce warnings and flights will never start.
+
+Each matching configuration starts one flight containing the pushes and commits that edited its source file. Each poll stops at 20 flights, and later polls pick up remaining checks.
 
 ## Example
 

@@ -92,11 +92,9 @@ public class ConfiguredSourcePollingList : BaseInvocable
         {
             token.ThrowIfCancellationRequested();
             memory.Repositories[projectId].LastCheckedUtc = upper;
+            string? repositoryName = null;
             var scan = new ConfiguredRepositoryScan(_client, projectId, upper,
                 due.Min(item => ScanLowerBound(item.Watch)), Warn, token);
-            if (!await scan.CheckRepository())
-                continue;
-
             foreach (var (watch, entry) in due.OrderBy(item => item.Watch.LastCheckedUtc)
                          .ThenBy(item => item.Watch.Branch, StringComparer.Ordinal)
                          .ThenBy(item => item.Watch.FileMask, StringComparer.Ordinal))
@@ -106,13 +104,21 @@ public class ConfiguredSourcePollingList : BaseInvocable
 
                 try
                 {
-                    if (!await scan.CheckSource(watch.Branch, watch.SourceFilePath))
-                        continue;
-
                     var (pushes, completedEvents) = await GetMatchingPushes(scan, watch, upper);
                     if (pushes.Count > 0)
                     {
-                        var output = new ConfiguredSourcePollingOutput { Pushes = pushes };
+                        repositoryName ??= await _reader.GetRepositoryNameWithNamespace(projectId, token);
+                        if (repositoryName is null)
+                            break;
+
+                        foreach (var push in pushes)
+                            push.RepositoryNameWithNamespace = repositoryName;
+
+                        var output = new ConfiguredSourcePollingOutput
+                        {
+                            RepositoryNameWithNamespace = repositoryName,
+                            Pushes = pushes
+                        };
                         await _reader.ToOutput(entry, output);
                         flights.Add(output);
                     }
@@ -176,7 +182,7 @@ public class ConfiguredSourcePollingList : BaseInvocable
 
     private static bool IsDue(ConfiguredWatchMemory watch, int? intervalMinutes, DateTimeOffset upper)
     {
-        // Validate new sources immediately, then measure the interval from the last successful scan.
+        // Establish the baseline immediately, then measure the interval from the last successful scan.
         if (intervalMinutes is null || (watch.LastCompletedScanUtc is null && watch.ActiveSinceUtc == upper))
             return true;
 
@@ -213,7 +219,6 @@ public class ConfiguredSourcePollingList : BaseInvocable
             pushes.Add(new PushPollingOutput
             {
                 RepositoryId = push.ProjectId,
-                RepositoryNameWithNamespace = scan.RepositoryName,
                 BranchName = watch.Branch,
                 PushTime = push.CreatedAt.Value.UtcDateTime,
                 PusherUserId = push.AuthorId!.Value,
