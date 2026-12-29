@@ -41,6 +41,9 @@ public class SearchRepositoryConfigurationsRequest
     [DataSource(typeof(RepositoryDataHandler))]
     public string? SearchRepositoryId { get; set; }
 
+    [Display("Search repository name with namespace", Description = "Full source repository path, for example team/subgroup/website")]
+    public string? SearchRepositoryNameWithNamespace { get; set; }
+
     [Display("Search branch")]
     public string? Branch { get; set; }
 
@@ -55,10 +58,6 @@ public class SearchRepositoryConfigurationsRequest
 
     [Display("Contains metadata", Description = "Text to find in metadata field names or values")]
     public string? ContainsMetadata { get; set; }
-}
-
-public class GetRepositoryConfigurationRequest : SearchRepositoryConfigurationsRequest
-{
 }
 
 public class RepositoryConfigurationOutput

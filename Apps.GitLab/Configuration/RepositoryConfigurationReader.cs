@@ -179,6 +179,25 @@ internal sealed class RepositoryConfigurationReader(
         return true;
     }
 
+    internal async Task<(int Id, string Path)> ResolveRepository(string path)
+    {
+        if (!IsRepositoryPath(path) || !path.Contains('/') || path.Contains("://"))
+            throw new PluginMisconfigurationException("Enter a repository name with namespace such as team/website.");
+
+        var request = client.CreateRequest($"/projects/{Uri.EscapeDataString(path)}", Method.Get);
+        var response = await client.ExecuteWithErrorHandling(request, CancellationToken.None,
+            HttpStatusCode.NotFound, HttpStatusCode.Forbidden);
+        if (!response.IsSuccessStatusCode)
+            throw new PluginMisconfigurationException($"Repository '{path}' was not found or is inaccessible.");
+
+        var project = JObject.Parse(response.Content ?? string.Empty);
+        var name = project.Value<string>("path_with_namespace");
+        if (!TryRepositoryId(project.Value<string>("id"), out var id) || string.IsNullOrWhiteSpace(name))
+            throw new PluginApplicationException($"GitLab returned an incomplete project for '{path}'.");
+
+        return (id, name);
+    }
+
     internal async Task<string?> GetRepositoryNameWithNamespace(int projectId, CancellationToken cancellationToken = default)
     {
         var request = client.CreateRequest($"/projects/{projectId}", Method.Get);
@@ -196,11 +215,11 @@ internal sealed class RepositoryConfigurationReader(
             ?? throw new PluginApplicationException($"GitLab project {projectId} response omitted path_with_namespace.");
     }
 
-    internal async Task<RepositoryConfigurationDetails> ToDetails(RepositoryConfiguration configuration)
+    internal async Task<RepositoryConfigurationDetails> ToDetails(RepositoryConfiguration configuration, string? repositoryName)
     {
         var output = new RepositoryConfigurationDetails
         {
-            RepositoryNameWithNamespace = await GetRepositoryNameWithNamespace(configuration.Key.RepositoryId)
+            RepositoryNameWithNamespace = repositoryName ?? await GetRepositoryNameWithNamespace(configuration.Key.RepositoryId)
         };
         await ToOutput(configuration, output);
         return output;

@@ -246,6 +246,8 @@ Store a JSON array in one GitLab repository and select its repository, branch, a
 
 The combination of repository ID, branch, and file mask identifies an entry. A repository and branch can have several masks. A mask can also be used on several branches or in several repositories.
 
+In **Get repository configuration** and **Search repository configurations**, map **Repository name with namespace** directly to **Search repository name with namespace** (for example, `team/subgroup/website`). GitLab resolves the path to the source repository ID, so the connection needs access to that project. If you also supply **Search repository ID**, both must identify the same project. Use the branch or file mask to narrow multiple matches.
+
 **Get repository configuration** and **On source files modified across repositories** return **Repository name with namespace** alongside **Repository ID**. It identifies the configured source repository (for example, `team/website`). If GitLab reports that the repository is missing or inaccessible, the action returns the configuration with a blank repository name and logs a warning.
 
 The event substitutes the source locale for the case-sensitive `[LOCALE]` placeholder. The examples resolve to `locales/en.json` and `locales/en/lc_messages/messages.po`. Branch and source locale must be nonblank. Target locales must be a nonempty array of nonblank values.  Metadata must be a JSON object and can contain nested objects and arrays.
