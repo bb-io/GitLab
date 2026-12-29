@@ -18,6 +18,9 @@ public class ConfigurationFileInput
     [Display("Files to monitor", Description = "Defaults to source files. Select All files to include both the source and its configured targets. Each matching entry starts one Flight per poll.")]
     [StaticDataSource(typeof(FilesToMonitorDataHandler))]
     public string? FilesToMonitor { get; set; }
+
+    [Display("Commit message must contain", Description = "Include a commit if its message contains any of these strings, ignoring case. Leave empty to include all commits.")]
+    public string[]? CommitMessageMustContain { get; set; }
 }
 
 public class ConfigurationRepositoryInput

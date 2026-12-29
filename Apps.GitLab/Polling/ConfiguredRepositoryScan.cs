@@ -14,6 +14,7 @@ internal sealed class ConfiguredRepositoryScan(
     int projectId,
     DateTimeOffset upper,
     DateTimeOffset lower,
+    string[] messageTerms,
     Action<string> warn,
     CancellationToken cancellationToken)
 {
@@ -132,7 +133,11 @@ internal sealed class ConfiguredRepositoryScan(
         var comparison = JsonConvert.DeserializeObject<GitLabCompareResponse>(response.Content ?? string.Empty, JsonConfig.JsonSettings);
         if (comparison?.Commits is not { } commits || commits.Any(commit => string.IsNullOrWhiteSpace(commit.Id)))
             throw new PluginApplicationException($"GitLab returned an invalid commit range for push event {push.Id} in repository {projectId}.");
-        return commits.DistinctBy(commit => commit.Id).ToList();
+        return commits
+            .Where(commit => messageTerms.Length == 0 ||
+                messageTerms.Any(term => commit.Message?.Contains(term, StringComparison.OrdinalIgnoreCase) == true))
+            .DistinctBy(commit => commit.Id)
+            .ToList();
     }
 
     private async Task<HashSet<string>> GetModifiedPaths(string commitId)
