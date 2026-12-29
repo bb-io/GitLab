@@ -52,6 +52,7 @@ public class ConfiguredSourcePollingList : BaseInvocable
         if (filesToMonitor is not (MonitorMode.Source or MonitorMode.Target or MonitorMode.All))
             throw new PluginMisconfigurationException("Select Source files, Target files or All files in Files to monitor.");
 
+        var messageTerms = file.CommitMessageMustContain?.Where(term => !string.IsNullOrWhiteSpace(term)).ToArray() ?? [];
         using var deadline = new CancellationTokenSource(ScanTimeLimit);
         var token = deadline.Token;
         var repositoryId = RepositoryConfigurationReader.ParseRepositoryId(repository.RepositoryId);
@@ -99,7 +100,7 @@ public class ConfiguredSourcePollingList : BaseInvocable
             memory.Repositories[projectId].LastCheckedUtc = upper;
             string? repositoryName = null;
             var scan = new ConfiguredRepositoryScan(_client, projectId, upper,
-                due.Min(item => ScanLowerBound(item.Watch)), Warn, token);
+                due.Min(item => ScanLowerBound(item.Watch)), messageTerms, Warn, token);
             foreach (var (watch, entry) in due.OrderBy(item => item.Watch.LastCheckedUtc)
                          .ThenBy(item => item.Watch.Branch, StringComparer.Ordinal)
                          .ThenBy(item => item.Watch.FileMask, StringComparer.Ordinal))

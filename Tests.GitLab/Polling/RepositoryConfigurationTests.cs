@@ -155,7 +155,7 @@ public class RepositoryConfigurationTests
     }
 
     [TestMethod]
-    public void ConfigurationPollingEventDeclaresOptionalFilesToMonitorAfterRequiredLocation()
+    public void ConfigurationPollingEventDeclaresOptionalFiltersAfterRequiredLocation()
     {
         var handler = typeof(ConfiguredSourcePollingList).GetMethod(nameof(ConfiguredSourcePollingList.OnSourceFilesModifiedAcrossRepos))!;
         var fields = handler.GetParameters()
@@ -164,9 +164,11 @@ public class RepositoryConfigurationTests
             .ToArray();
         var nullability = new NullabilityInfoContext();
 
-        CollectionAssert.AreEqual(new[] { "RepositoryId", "Name", "FilePath", "FilesToMonitor" }, fields.Select(field => field.Name).ToArray());
+        CollectionAssert.AreEqual(new[] { "RepositoryId", "Name", "FilePath", "FilesToMonitor", "CommitMessageMustContain" },
+            fields.Select(field => field.Name).ToArray());
         Assert.IsTrue(fields.Take(3).All(field => nullability.Create(field).ReadState == NullabilityState.NotNull));
-        Assert.AreEqual(NullabilityState.Nullable, nullability.Create(fields[3]).ReadState);
+        Assert.IsTrue(fields.Skip(3).All(field => nullability.Create(field).ReadState == NullabilityState.Nullable));
+        Assert.AreEqual(typeof(string[]), fields[4].PropertyType);
         var dropdown = fields[3].CustomAttributes.Single(attribute => attribute.AttributeType == typeof(StaticDataSourceAttribute));
         Assert.AreEqual(typeof(FilesToMonitorDataHandler), dropdown.ConstructorArguments.Single().Value);
         CollectionAssert.AreEquivalent(new[] { "source", "target", "all" }, new FilesToMonitorDataHandler().GetData().Keys.ToArray());
@@ -547,6 +549,76 @@ public class RepositoryConfigurationTests
         }
         else
             Assert.IsNull(next.Result);
+    }
+
+    [TestMethod]
+    public async Task CommitMessageFilterMatchesAnyLiteralIgnoringCaseAndOnlyReturnsFilesFromMatchingCommits()
+    {
+        var fixture = new Fixture(Entry(101))
+        {
+            FilesToMonitor = "all",
+            CommitMessageMustContain = ["unused", "[L10N]", "sync translations", ""],
+            Route = (_, path) => path switch
+            {
+                "/projects/101/repository/compare" => Json(new
+                {
+                    commits = new[]
+                    {
+                        new { id = "fr", message = "Update [l10n] French" },
+                        new { id = "pt", message = "Portuguese\n\nSYNC Translations from review" },
+                        new { id = "source", message = "Update L10N source" },
+                        new { id = "other", message = "[L10N] docs" }
+                    }
+                }),
+                "/projects/101/repository/commits/fr/diff" => Json(new[] { Diff("locales/fr.po") }),
+                "/projects/101/repository/commits/pt/diff" => Json(new[] { Diff("locales/pt_BR.po") }),
+                "/projects/101/repository/commits/other/diff" => Json(new[] { Diff("README.md") }),
+                _ => null
+            }
+        };
+        var baseline = await fixture.Poll();
+        fixture.Now = Baseline.AddMinutes(1);
+
+        var next = await fixture.Poll(baseline.Memory);
+
+        Assert.IsTrue(next.FlyBird);
+        var flight = next.Result!.Single();
+        var push = flight.Pushes.Single();
+        CollectionAssert.AreEqual(new[] { "fr", "pt" }, push.Commits.Select(commit => commit.Hash).ToArray());
+        CollectionAssert.AreEqual(new[] { "locales/fr.po", "locales/pt_BR.po" }, flight.FilePathsMatched);
+        CollectionAssert.AreEqual(flight.FilePathsMatched, push.FilePathsMatched.ToArray());
+        Assert.IsFalse(fixture.RequestPaths.Any(path => path.EndsWith("/source/diff")));
+    }
+
+    [TestMethod]
+    public async Task RejectedCommitMessagesSkipDiffsAndDoNotReplayThePush()
+    {
+        var fixture = new Fixture(Entry(101)) { CommitMessageMustContain = ["translation", "release", "  "] };
+        var baseline = await fixture.Poll();
+        fixture.Now = Baseline.AddMinutes(1);
+        var next = await fixture.Poll(baseline.Memory);
+        Assert.IsFalse(next.FlyBird);
+        Assert.IsNull(next.Result);
+
+        fixture.Now = Baseline.AddMinutes(2);
+        var repeated = await fixture.Poll(next.Memory);
+        Assert.IsFalse(repeated.FlyBird);
+        Assert.AreEqual(1, fixture.CompareRequestCount);
+        Assert.IsFalse(fixture.RequestPaths.Any(path => path.EndsWith("/diff")));
+    }
+
+    [TestMethod]
+    public async Task EmptyOrBlankCommitMessageFiltersIncludeAllCommits()
+    {
+        foreach (var terms in new[] { Array.Empty<string>(), new[] { "", "  " } })
+        {
+            var fixture = new Fixture(Entry(101)) { CommitMessageMustContain = terms };
+            var baseline = await fixture.Poll();
+            fixture.Now = Baseline.AddMinutes(1);
+            var next = await fixture.Poll(baseline.Memory);
+            Assert.IsTrue(next.FlyBird);
+            Assert.AreEqual("edit", next.Result!.Single().Pushes.Single().Commits.Single().Hash);
+        }
     }
 
     [TestMethod]
@@ -984,6 +1056,7 @@ public class RepositoryConfigurationTests
         internal CapturedFiles Files { get; } = new();
         internal DateTimeOffset Now { get; set; } = Baseline;
         internal string? FilesToMonitor { get; init; }
+        internal string[]? CommitMessageMustContain { get; init; }
         internal Func<HttpMethod, string, HttpResponseMessage?>? Route { get; set; }
         internal HttpResponseMessage? ConfigurationOverride { get; init; }
         internal IReadOnlyCollection<Uri> RequestUris => _handler.RequestUris;
@@ -999,7 +1072,12 @@ public class RepositoryConfigurationTests
             ConfiguredSourcePollingMemory? memory = null)
             => new ConfiguredSourcePollingList(_context, Files, GitLabTestData.CreateClient(_handler), () => Now)
                 .OnSourceFilesModifiedAcrossRepos(new() { Memory = memory }, ConfigRepository, ConfigBranch,
-                    new ConfigurationFileInput { FilePath = ConfigFile.FilePath, FilesToMonitor = FilesToMonitor });
+                    new ConfigurationFileInput
+                    {
+                        FilePath = ConfigFile.FilePath,
+                        FilesToMonitor = FilesToMonitor,
+                        CommitMessageMustContain = CommitMessageMustContain
+                    });
 
         private HttpResponseMessage Respond(HttpRequestMessage request)
         {
