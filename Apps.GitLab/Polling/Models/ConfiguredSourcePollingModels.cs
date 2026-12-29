@@ -1,4 +1,5 @@
 using Apps.GitLab.Configuration;
+using Blackbird.Applications.Sdk.Common;
 
 namespace Apps.GitLab.Polling.Models;
 
@@ -39,5 +40,8 @@ public class ConfiguredWatchMemory
 
 public class ConfiguredSourcePollingOutput : RepositoryConfigurationDetails
 {
+    [Display("File paths matched", Description = "Unique file paths that matched across all pushes in this Flight.")]
+    public string[] FilePathsMatched { get; set; } = [];
+
     public List<PushPollingOutput> Pushes { get; set; } = [];
 }

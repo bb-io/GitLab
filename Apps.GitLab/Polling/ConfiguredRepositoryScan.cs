@@ -63,7 +63,8 @@ internal sealed class ConfiguredRepositoryScan(
     private static bool IsCommitId(string? value)
         => !string.IsNullOrWhiteSpace(value) && value.Any(character => character != '0');
 
-    internal async Task<List<PushCommitOutput>> GetMatchingCommits(GitLabPushEvent push, string sourcePath)
+    internal async Task<(List<PushCommitOutput> Commits, HashSet<string> MatchedPaths)> GetMatchingCommits(
+        GitLabPushEvent push, HashSet<string> monitoredPaths)
     {
         if (!_pushCommits.TryGetValue(push.Id, out var commits))
         {
@@ -72,6 +73,7 @@ internal sealed class ConfiguredRepositoryScan(
         }
 
         var matches = new List<PushCommitOutput>();
+        var matchedPaths = new HashSet<string>(StringComparer.Ordinal);
         foreach (var commit in commits)
         {
             if (!_modifiedPaths.TryGetValue(commit.Id, out var paths))
@@ -80,7 +82,17 @@ internal sealed class ConfiguredRepositoryScan(
                 _modifiedPaths.Add(commit.Id, paths);
             }
 
-            if (paths.Contains(sourcePath))
+            var matched = false;
+            foreach (var path in monitoredPaths)
+            {
+                if (!paths.Contains(path))
+                    continue;
+
+                matchedPaths.Add(path);
+                matched = true;
+            }
+
+            if (matched)
                 matches.Add(new PushCommitOutput
                 {
                     Hash = commit.Id,
@@ -89,7 +101,7 @@ internal sealed class ConfiguredRepositoryScan(
                     AuthorEmail = commit.AuthorEmail ?? string.Empty
                 });
         }
-        return matches;
+        return (matches, matchedPaths);
     }
 
     private async Task<List<GitLabCompareCommit>> GetPushCommits(GitLabPushEvent push)
