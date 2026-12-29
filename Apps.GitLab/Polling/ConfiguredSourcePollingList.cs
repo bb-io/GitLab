@@ -8,6 +8,7 @@ using Blackbird.Applications.Sdk.Common.Exceptions;
 using Blackbird.Applications.Sdk.Common.Invocation;
 using Blackbird.Applications.Sdk.Common.Polling;
 using Blackbird.Applications.SDK.Extensions.FileManagement.Interfaces;
+using MonitorMode = Apps.GitLab.DataSourceHandlers.EnumHandlers.FilesToMonitorDataHandler;
 
 namespace Apps.GitLab.Polling;
 
@@ -37,7 +38,7 @@ public class ConfiguredSourcePollingList : BaseInvocable
     }
 
     [PollingEvent("On source files modified across repositories",
-        Description = "Starts one flight per configuration entry with source file changes. Each entry can set a minimum polling interval. Actual checks may occur later.")]
+        Description = "Starts one Flight per configuration entry when the selected source or target files change. Each entry can set a minimum polling interval. Actual checks may occur later.")]
     [MultipleEvents]
     public async Task<PollingEventResponse<ConfiguredSourcePollingMemory, List<ConfiguredSourcePollingOutput>>>
         OnSourceFilesModifiedAcrossRepos(
@@ -47,6 +48,10 @@ public class ConfiguredSourcePollingList : BaseInvocable
             [PollingEventParameter] ConfigurationFileInput file)
     {
         var upper = _utcNow().ToUniversalTime();
+        var filesToMonitor = string.IsNullOrWhiteSpace(file.FilesToMonitor) ? MonitorMode.Source : file.FilesToMonitor;
+        if (filesToMonitor is not (MonitorMode.Source or MonitorMode.Target or MonitorMode.All))
+            throw new PluginMisconfigurationException("Select Source files, Target files or All files in Files to monitor.");
+
         using var deadline = new CancellationTokenSource(ScanTimeLimit);
         var token = deadline.Token;
         var repositoryId = RepositoryConfigurationReader.ParseRepositoryId(repository.RepositoryId);
@@ -104,7 +109,8 @@ public class ConfiguredSourcePollingList : BaseInvocable
 
                 try
                 {
-                    var (pushes, completedEvents) = await GetMatchingPushes(scan, watch, upper);
+                    var paths = GetMonitoredPaths(entry, filesToMonitor);
+                    var (pushes, completedEvents) = await GetMatchingPushes(scan, watch, upper, paths);
                     if (pushes.Count > 0)
                     {
                         repositoryName ??= await _reader.GetRepositoryNameWithNamespace(projectId, token);
@@ -117,6 +123,10 @@ public class ConfiguredSourcePollingList : BaseInvocable
                         var output = new ConfiguredSourcePollingOutput
                         {
                             RepositoryNameWithNamespace = repositoryName,
+                            FilePathsMatched = pushes.SelectMany(push => push.FilePathsMatched)
+                                .Distinct(StringComparer.Ordinal)
+                                .Order(StringComparer.Ordinal)
+                                .ToArray(),
                             Pushes = pushes
                         };
                         await _reader.ToOutput(entry, output);
@@ -196,8 +206,21 @@ public class ConfiguredSourcePollingList : BaseInvocable
         return overlapStart > watch.ActiveSinceUtc ? overlapStart : watch.ActiveSinceUtc;
     }
 
+    private static HashSet<string> GetMonitoredPaths(RepositoryConfiguration entry, string filesToMonitor)
+    {
+        var paths = new HashSet<string>(StringComparer.Ordinal);
+        if (filesToMonitor is MonitorMode.Source or MonitorMode.All)
+            paths.Add(entry.SourceFilePath);
+
+        if (filesToMonitor is MonitorMode.Target or MonitorMode.All)
+            paths.UnionWith(entry.TargetLocales.Select(locale => RepositoryConfigurationReader.ResolveFilePath(entry.Key.FileMask, locale)));
+
+        return paths;
+    }
+
     private static async Task<(List<PushPollingOutput> Pushes, Dictionary<long, DateTimeOffset> CompletedEvents)>
-        GetMatchingPushes(ConfiguredRepositoryScan scan, ConfiguredWatchMemory watch, DateTimeOffset upper)
+        GetMatchingPushes(ConfiguredRepositoryScan scan, ConfiguredWatchMemory watch, DateTimeOffset upper,
+            HashSet<string> monitoredPaths)
     {
         if (watch.ActiveSinceUtc >= upper)
             return ([], []);
@@ -211,7 +234,7 @@ public class ConfiguredSourcePollingList : BaseInvocable
                 push.CreatedAt.Value <= watch.ActiveSinceUtc || watch.RecentEvents.ContainsKey(push.Id))
                 continue;
 
-            var matching = await scan.GetMatchingCommits(push, watch.SourceFilePath);
+            var (matching, matchedPaths) = await scan.GetMatchingCommits(push, monitoredPaths);
             completedEvents.Add(push.Id, push.CreatedAt.Value);
             if (matching.Count == 0)
                 continue;
@@ -222,7 +245,7 @@ public class ConfiguredSourcePollingList : BaseInvocable
                 BranchName = watch.Branch,
                 PushTime = push.CreatedAt.Value.UtcDateTime,
                 PusherUserId = push.AuthorId!.Value,
-                FilePathsMatched = [watch.SourceFilePath],
+                FilePathsMatched = matchedPaths.Order(StringComparer.Ordinal).ToList(),
                 Commits = matching
             });
         }

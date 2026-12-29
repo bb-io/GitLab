@@ -17,6 +17,9 @@ internal sealed class RepositoryConfigurationReader(
 {
     private const string LocalePlaceholder = "[LOCALE]";
 
+    internal static string ResolveFilePath(string fileMask, string locale)
+        => fileMask.Replace(LocalePlaceholder, locale, StringComparison.Ordinal);
+
     internal async Task<List<RepositoryConfiguration>> Read(
         int repositoryId, string branch, string filePath, CancellationToken cancellationToken = default)
     {
@@ -165,7 +168,7 @@ internal sealed class RepositoryConfigurationReader(
             return false;
         }
 
-        var sourcePath = key.FileMask.Replace(LocalePlaceholder, sourceLocale, StringComparison.Ordinal);
+        var sourcePath = ResolveFilePath(key.FileMask, sourceLocale);
         if (!IsRepositoryPath(sourcePath))
         {
             error = "'fileMask' and 'sourceLocale' must resolve to a repository-relative file path.";

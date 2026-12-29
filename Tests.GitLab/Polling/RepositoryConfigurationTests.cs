@@ -11,11 +11,13 @@ using Apps.Gitlab.Models.Respository.Requests;
 using Apps.GitLab.Actions;
 using Apps.GitLab.Configuration;
 using Apps.GitLab.Constants;
+using Apps.GitLab.DataSourceHandlers.EnumHandlers;
 using Apps.GitLab.Polling;
 using Apps.GitLab.Polling.Models;
 using Blackbird.Applications.Sdk.Common;
 using Blackbird.Applications.Sdk.Common.Actions;
 using Blackbird.Applications.Sdk.Common.Authentication;
+using Blackbird.Applications.Sdk.Common.Dictionaries;
 using Blackbird.Applications.Sdk.Common.Exceptions;
 using Blackbird.Applications.Sdk.Common.Files;
 using Blackbird.Applications.Sdk.Common.Invocation;
@@ -153,7 +155,7 @@ public class RepositoryConfigurationTests
     }
 
     [TestMethod]
-    public void ConfigurationPollingEventDeclaresRequiredRepositoryBranchAndPathInOrder()
+    public void ConfigurationPollingEventDeclaresOptionalFilesToMonitorAfterRequiredLocation()
     {
         var handler = typeof(ConfiguredSourcePollingList).GetMethod(nameof(ConfiguredSourcePollingList.OnSourceFilesModifiedAcrossRepos))!;
         var fields = handler.GetParameters()
@@ -162,8 +164,12 @@ public class RepositoryConfigurationTests
             .ToArray();
         var nullability = new NullabilityInfoContext();
 
-        CollectionAssert.AreEqual(new[] { "RepositoryId", "Name", "FilePath" }, fields.Select(field => field.Name).ToArray());
-        Assert.IsTrue(fields.All(field => nullability.Create(field).ReadState == NullabilityState.NotNull));
+        CollectionAssert.AreEqual(new[] { "RepositoryId", "Name", "FilePath", "FilesToMonitor" }, fields.Select(field => field.Name).ToArray());
+        Assert.IsTrue(fields.Take(3).All(field => nullability.Create(field).ReadState == NullabilityState.NotNull));
+        Assert.AreEqual(NullabilityState.Nullable, nullability.Create(fields[3]).ReadState);
+        var dropdown = fields[3].CustomAttributes.Single(attribute => attribute.AttributeType == typeof(StaticDataSourceAttribute));
+        Assert.AreEqual(typeof(FilesToMonitorDataHandler), dropdown.ConstructorArguments.Single().Value);
+        CollectionAssert.AreEquivalent(new[] { "source", "target", "all" }, new FilesToMonitorDataHandler().GetData().Keys.ToArray());
     }
 
     private static string[] GetPickerDependencyKeys(Type picker) => picker.GetConstructors().Single().GetParameters()
@@ -490,6 +496,8 @@ public class RepositoryConfigurationTests
         Assert.AreEqual(1, fixture.RequestPaths.Count(path => path == "/projects/101"));
         Assert.IsTrue(next.Result.All(flight => flight.RepositoryNameWithNamespace == "team/101" &&
             flight.Pushes.Single().RepositoryNameWithNamespace == "team/101"));
+        foreach (var flight in next.Result)
+            Assert.AreEqual(flight.SourceFilePath, flight.FilePathsMatched.Single());
         CollectionAssert.AreEqual(new[] { "edit-one", "edit-two" }, next.Result.Single(result => result.FileMask == Mask)
             .Pushes.Single().Commits.Select(commit => commit.Hash).ToArray());
         Assert.AreEqual("edit-one", next.Result.Single(result => result.FileMask != Mask)
@@ -498,6 +506,95 @@ public class RepositoryConfigurationTests
         Assert.AreEqual(1, fixture.RequestPaths.Count(path => path.EndsWith("/edit-one/diff")));
         var method = typeof(ConfiguredSourcePollingList).GetMethod(nameof(ConfiguredSourcePollingList.OnSourceFilesModifiedAcrossRepos))!;
         Assert.IsTrue(method.IsDefined(typeof(MultipleEventsAttribute), false));
+    }
+
+    [TestMethod]
+    public async Task InvalidFilesToMonitorFailsBeforeScanning()
+    {
+        var fixture = new Fixture(Entry(101)) { FilesToMonitor = "unsupported" };
+        await Assert.ThrowsExactlyAsync<PluginMisconfigurationException>(() => fixture.Poll());
+        Assert.IsEmpty(fixture.RequestPaths);
+    }
+
+    [TestMethod]
+    [DataRow(null, "en", true)]
+    [DataRow(null, "fr", false)]
+    [DataRow("", "en", true)]
+    [DataRow("source", "fr", false)]
+    [DataRow("source", "en", true)]
+    [DataRow("target", "en", false)]
+    [DataRow("target", "fr", true)]
+    [DataRow("all", "en", true)]
+    [DataRow("all", "pt_BR", true)]
+    [DataRow("all", "de", false)]
+    public async Task PollMatchesOnlySelectedConfiguredLocales(string? mode, string locale, bool shouldFly)
+    {
+        var fixture = new Fixture(Entry(101, mask: "[LOCALE]/messages.[LOCALE].po")) { FilesToMonitor = mode };
+        var path = $"{locale}/messages.{locale}.po";
+        fixture.Route = (_, url) => url.EndsWith("/diff") ? Json(new[] { Diff(path) }) : null;
+        var baseline = await fixture.Poll();
+        Assert.IsFalse(baseline.FlyBird);
+        Assert.IsNull(baseline.Result);
+
+        fixture.Now = Baseline.AddMinutes(1);
+        var next = await fixture.Poll(baseline.Memory);
+        Assert.AreEqual(shouldFly, next.FlyBird);
+        if (shouldFly)
+        {
+            var flight = next.Result!.Single();
+            Assert.AreEqual(path, flight.FilePathsMatched.Single());
+            Assert.AreEqual(path, flight.Pushes.Single().FilePathsMatched.Single());
+        }
+        else
+            Assert.IsNull(next.Result);
+    }
+
+    [TestMethod]
+    [DataRow("target")]
+    [DataRow("all")]
+    public async Task MultipleTargetChangesAcrossPushesReturnDistinctPathsPerFlightAndPerPush(string mode)
+    {
+        var fixture = new Fixture(Entry(101)) { FilesToMonitor = mode };
+        var comparisons = 0;
+        fixture.Route = (_, path) => path switch
+        {
+            "/projects/101/events" => Json(new[] { Push(101, 10, "main"), Push(101, 20, "main", PushTime.AddSeconds(5)) }),
+            "/projects/101/repository/compare" => Json(new
+            {
+                commits = (++comparisons == 1 ? new[] { "mixed", "source", "other", "repeat" } : new[] { "earlier" })
+                    .Select(id => new { id })
+            }),
+            "/projects/101/repository/commits/mixed/diff" => Json(new[] { Diff("locales/fr.po"), Diff("locales/en.po") }),
+            "/projects/101/repository/commits/source/diff" => Json(new[] { Diff("locales/en.po") }),
+            "/projects/101/repository/commits/other/diff" => Json(new[] { Diff("locales/de.po"), Diff("locales/FR.po"),
+                Diff("locales/fr.po", added: true), Diff("locales/pt_BR.po", deleted: true), Diff("locales/fr.po", renamed: true) }),
+            "/projects/101/repository/commits/repeat/diff" => Json(new[] { Diff("locales/fr.po") }),
+            "/projects/101/repository/commits/earlier/diff" => Json(new[] { Diff("locales/pt_BR.po"), Diff("locales/fr.po") }),
+            _ => null
+        };
+        var baseline = await fixture.Poll();
+        fixture.Now = Baseline.AddMinutes(1);
+
+        var next = await fixture.Poll(baseline.Memory);
+
+        Assert.IsTrue(next.FlyBird);
+        var flight = next.Result!.Single();
+        Assert.AreEqual("locales/en.po", flight.SourceFilePath);
+        CollectionAssert.AreEqual(mode == "all" ? new[] { "locales/en.po", "locales/fr.po", "locales/pt_BR.po" }
+            : new[] { "locales/fr.po", "locales/pt_BR.po" }, flight.FilePathsMatched);
+        Assert.AreEqual(2, flight.Pushes.Count);
+        var latest = flight.Pushes[0];
+        CollectionAssert.AreEquivalent(mode == "all" ? new[] { "locales/en.po", "locales/fr.po" }
+            : new[] { "locales/fr.po" }, latest.FilePathsMatched.ToArray());
+        CollectionAssert.AreEqual(mode == "all" ? new[] { "mixed", "source", "repeat" } : new[] { "mixed", "repeat" },
+            latest.Commits.Select(commit => commit.Hash).ToArray());
+        CollectionAssert.AreEquivalent(new[] { "locales/fr.po", "locales/pt_BR.po" }, flight.Pushes[1].FilePathsMatched.ToArray());
+
+        fixture.Now = Baseline.AddMinutes(2);
+        var repeated = await fixture.Poll(next.Memory);
+        Assert.IsFalse(repeated.FlyBird);
+        Assert.IsNull(repeated.Result);
+        Assert.AreEqual(2, fixture.CompareRequestCount);
     }
 
     [TestMethod]
@@ -886,6 +983,7 @@ public class RepositoryConfigurationTests
         internal List<string> Warnings { get; } = [];
         internal CapturedFiles Files { get; } = new();
         internal DateTimeOffset Now { get; set; } = Baseline;
+        internal string? FilesToMonitor { get; init; }
         internal Func<HttpMethod, string, HttpResponseMessage?>? Route { get; set; }
         internal HttpResponseMessage? ConfigurationOverride { get; init; }
         internal IReadOnlyCollection<Uri> RequestUris => _handler.RequestUris;
@@ -900,7 +998,8 @@ public class RepositoryConfigurationTests
         internal Task<PollingEventResponse<ConfiguredSourcePollingMemory, List<ConfiguredSourcePollingOutput>>> Poll(
             ConfiguredSourcePollingMemory? memory = null)
             => new ConfiguredSourcePollingList(_context, Files, GitLabTestData.CreateClient(_handler), () => Now)
-                .OnSourceFilesModifiedAcrossRepos(new() { Memory = memory }, ConfigRepository, ConfigBranch, ConfigFile);
+                .OnSourceFilesModifiedAcrossRepos(new() { Memory = memory }, ConfigRepository, ConfigBranch,
+                    new ConfigurationFileInput { FilePath = ConfigFile.FilePath, FilesToMonitor = FilesToMonitor });
 
         private HttpResponseMessage Respond(HttpRequestMessage request)
         {

@@ -1,6 +1,8 @@
 using System.Text.Json;
 using Apps.Gitlab.DataSourceHandlers;
+using Apps.GitLab.DataSourceHandlers.EnumHandlers;
 using Blackbird.Applications.Sdk.Common;
+using Blackbird.Applications.Sdk.Common.Dictionaries;
 using Blackbird.Applications.Sdk.Common.Dynamic;
 using Blackbird.Applications.Sdk.Common.Files;
 using Blackbird.Applications.SDK.Extensions.FileManagement.Models.FileDataSourceItems;
@@ -12,6 +14,10 @@ public class ConfigurationFileInput
     [Display("Configuration file path")]
     [FileDataSource(typeof(ConfigurationFilePicker))]
     public string FilePath { get; set; } = string.Empty;
+
+    [Display("Files to monitor", Description = "Defaults to source files. Select All files to include both the source and its configured targets. Each matching entry starts one Flight per poll.")]
+    [StaticDataSource(typeof(FilesToMonitorDataHandler))]
+    public string? FilesToMonitor { get; set; }
 }
 
 public class ConfigurationRepositoryInput
