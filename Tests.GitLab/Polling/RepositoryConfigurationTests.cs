@@ -102,7 +102,7 @@ public class RepositoryConfigurationTests
         var differentMetadata = Entry(303);
         differentMetadata["metadata"] = new JsonObject { ["department"] = "Content" };
         var fixture = new Fixture(differentSource, differentTarget, differentMetadata, Entry(404));
-        var filters = new GetRepositoryConfigurationRequest
+        var filters = new SearchRepositoryConfigurationsRequest
         {
             SourceLocale = "en",
             ContainsTargetLocale = "fr",
@@ -132,11 +132,11 @@ public class RepositoryConfigurationTests
         var nullability = new NullabilityInfoContext();
 
         string[] expectedKeys =
-            ["RepositoryId", "Name", "FilePath", "SearchRepositoryId", "Branch", "FileMask", "SourceLocale", "ContainsTargetLocale", "ContainsMetadata"];
+            ["RepositoryId", "Name", "FilePath", "SearchRepositoryId", "SearchRepositoryNameWithNamespace", "Branch", "FileMask", "SourceLocale", "ContainsTargetLocale", "ContainsMetadata"];
         CollectionAssert.AreEqual(expectedKeys, fields.Select(field => field.Name).ToArray());
         CollectionAssert.AreEqual(new[] { "Configuration repository", "Configuration branch", "Configuration path" },
             fileInputs.Select(input => input.GetCustomAttribute<DisplayAttribute>()?.Name).ToArray());
-        CollectionAssert.AreEqual(new[] { "Search repository ID", "Search branch", "Search file mask", "Source locale", "Contains target locale", "Contains metadata" },
+        CollectionAssert.AreEqual(new[] { "Search repository ID", "Search repository name with namespace", "Search branch", "Search file mask", "Source locale", "Contains target locale", "Contains metadata" },
             searchInputs.Select(input => input.GetCustomAttribute<DisplayAttribute>()?.Name).ToArray());
         Assert.AreEqual(typeof(string), searchInputs.Single(field => field.Name == "ContainsTargetLocale").PropertyType);
         Assert.AreEqual(fields.Length, fields.Select(field => field.Name).Distinct(StringComparer.OrdinalIgnoreCase).Count());
@@ -184,6 +184,50 @@ public class RepositoryConfigurationTests
             .ToArray();
 
         Assert.AreEqual(0, duplicates.Length, string.Join(", ", duplicates));
+    }
+
+    [TestMethod]
+    public async Task GetResolvesNestedRepositoryPathOnce()
+    {
+        var fixture = new Fixture(Entry(101), Entry(202));
+        fixture.Route = (_, path) => path == "/projects/team/sub/site"
+            ? Json(new { id = 202, path_with_namespace = "team/sub/site" }) : null;
+
+        var result = await fixture.Actions.Get(ActionRepository, ActionBranch, ActionPath,
+            new() { SearchRepositoryNameWithNamespace = "team/sub/site" });
+
+        Assert.AreEqual(202, result.RepositoryId);
+        Assert.AreEqual("team/sub/site", result.RepositoryNameWithNamespace);
+        Assert.AreEqual(2, fixture.RequestUris.Count);
+        StringAssert.Contains(fixture.RequestUris.Last().AbsolutePath, "team%2Fsub%2Fsite");
+    }
+
+    [TestMethod]
+    public async Task SearchResolvesPathOnceForAllMatchingBranches()
+    {
+        var fixture = new Fixture(Entry(101), Entry(202), Entry(202, branch: "release"));
+        fixture.Route = (_, path) => path == "/projects/team/site"
+            ? Json(new { id = 202, path_with_namespace = "team/site" }) : null;
+
+        var result = await fixture.Actions.Search(ActionRepository, ActionBranch, ActionPath,
+            new() { SearchRepositoryNameWithNamespace = "team/site" });
+
+        CollectionAssert.AreEquivalent(new[] { "main", "release" }, result.Configurations.Select(x => x.Branch).ToArray());
+        Assert.IsTrue(result.Configurations.All(x => x.RepositoryId == 202));
+        Assert.AreEqual(2, fixture.RequestUris.Count);
+    }
+
+    [TestMethod]
+    public async Task GetRejectsConflictingRepositoryFilters()
+    {
+        var fixture = new Fixture(Entry(101), Entry(202));
+        fixture.Route = (_, _) => Json(new { id = 202, path_with_namespace = "team/site" });
+
+        var error = await Assert.ThrowsExactlyAsync<PluginMisconfigurationException>(() =>
+            fixture.Actions.Get(ActionRepository, ActionBranch, ActionPath,
+                new() { SearchRepositoryId = "101", SearchRepositoryNameWithNamespace = "team/site" }));
+
+        StringAssert.Contains(error.Message, "different repositories");
     }
 
     [TestMethod]
@@ -765,6 +809,11 @@ public class RepositoryConfigurationTests
         });
         Assert.AreEqual("secondary", get.Branch);
         Assert.IsFalse(string.IsNullOrWhiteSpace(get.RepositoryNameWithNamespace));
+        var byName = await actions.Get(actionRepository, ActionBranch, actionPath, new()
+        {
+            SearchRepositoryNameWithNamespace = get.RepositoryNameWithNamespace, Branch = "secondary", FileMask = Mask
+        });
+        Assert.AreEqual(get.RepositoryId, byName.RepositoryId);
         var search = await actions.Search(actionRepository, ActionBranch, actionPath, new() { ContainsTargetLocale = "fr" });
         Assert.AreEqual(2, search.Configurations.Count);
         var nested = await actions.Search(actionRepository, ActionBranch, actionPath, new() { ContainsMetadata = "Sandbox alternate" });

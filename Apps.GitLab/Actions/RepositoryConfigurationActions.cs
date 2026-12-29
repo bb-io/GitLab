@@ -20,18 +20,15 @@ public class RepositoryConfigurationActions(InvocationContext context, IFileMana
         [ActionParameter] ConfigurationRepositoryInput repository,
         [ActionParameter] ConfigurationBranchInput branch,
         [ActionParameter] ConfigurationPathInput file,
-        [ActionParameter] GetRepositoryConfigurationRequest input)
+        [ActionParameter] SearchRepositoryConfigurationsRequest input)
     {
-        var repositoryId = RepositoryConfigurationReader.ParseRepositoryId(repository.RepositoryId);
-        var targetId = ParseOptionalRepositoryId(input.SearchRepositoryId);
         var reader = CreateReader();
-        var entries = await reader.Read(repositoryId, branch.Name, file.FilePath);
-        var matches = entries.Where(entry => Matches(entry, targetId, input))
-            .Take(2).ToArray();
+        var (entries, repositoryName) = await FindMatches(reader, repository, branch, file, input);
+        var matches = entries.Take(2).ToArray();
         return matches.Length switch
         {
             0 => throw new PluginMisconfigurationException("No configuration matches the supplied search fields."),
-            1 => await reader.ToDetails(matches[0]),
+            1 => await reader.ToDetails(matches[0], repositoryName),
             _ => throw new PluginMisconfigurationException(
                 "Multiple configurations match. Supply more specific search filters to select one configuration.")
         };
@@ -44,16 +41,34 @@ public class RepositoryConfigurationActions(InvocationContext context, IFileMana
         [ActionParameter] ConfigurationPathInput file,
         [ActionParameter] SearchRepositoryConfigurationsRequest input)
     {
-        var targetRepository = ParseOptionalRepositoryId(input.SearchRepositoryId);
         var reader = CreateReader();
-        var entries = await reader.Read(
-            RepositoryConfigurationReader.ParseRepositoryId(repository.RepositoryId), branch.Name, file.FilePath);
-        var matches = entries.Where(entry => Matches(entry, targetRepository, input));
+        var (matches, _) = await FindMatches(reader, repository, branch, file, input);
 
         var output = new RepositoryConfigurationsOutput();
         foreach (var match in matches)
             output.Configurations.Add(await reader.ToOutput(match));
         return output;
+    }
+
+    private static async Task<(IEnumerable<RepositoryConfiguration> Matches, string? RepositoryName)> FindMatches(
+        RepositoryConfigurationReader reader, ConfigurationRepositoryInput repository,
+        ConfigurationBranchInput branch, ConfigurationPathInput file, SearchRepositoryConfigurationsRequest input)
+    {
+        var repositoryId = RepositoryConfigurationReader.ParseRepositoryId(repository.RepositoryId);
+        var targetId = ParseOptionalRepositoryId(input.SearchRepositoryId);
+        var entries = await reader.Read(repositoryId, branch.Name, file.FilePath);
+        string? repositoryName = null;
+        if (!string.IsNullOrWhiteSpace(input.SearchRepositoryNameWithNamespace))
+        {
+            var project = await reader.ResolveRepository(input.SearchRepositoryNameWithNamespace.Trim());
+            if (targetId.HasValue && targetId != project.Id)
+                throw new PluginMisconfigurationException("Search repository ID and search repository name with namespace refer to different repositories.");
+
+            targetId = project.Id;
+            repositoryName = project.Path;
+        }
+
+        return (entries.Where(entry => Matches(entry, targetId, input)), repositoryName);
     }
 
     private static int? ParseOptionalRepositoryId(string? value)
