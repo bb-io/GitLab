@@ -57,12 +57,14 @@ public class RepositoryConfigurationTests
         Assert.IsFalse(results.Configurations[2].Enabled);
         Assert.AreEqual(202, results.Configurations[3].RepositoryId);
         Assert.AreEqual(4, fixture.Files.Uploads.Count);
+        Assert.AreEqual(1, fixture.RequestUris.Count);
 
         var get = await actions.Get(ActionRepository, ActionBranch, ActionPath, new()
         {
             SearchRepositoryId = "101", Branch = "release", FileMask = Mask
         });
         Assert.IsFalse(get.Enabled);
+        Assert.AreEqual("team/101", get.RepositoryNameWithNamespace);
         CollectionAssert.AreEqual(new[] { "fr", "pt_BR" }, get.TargetLocales);
         Assert.AreEqual("application/json", fixture.Files.Uploads[get.Metadata.Name].ContentType);
         using var metadata = JsonDocument.Parse(fixture.Files.Uploads[get.Metadata.Name].Text);
@@ -192,7 +194,25 @@ public class RepositoryConfigurationTests
         var result = await fixture.Actions.Get(ActionRepository, ActionBranch, ActionPath, new() { SearchRepositoryId = "202" });
 
         Assert.AreEqual(202, result.RepositoryId);
-        Assert.AreEqual("?ref=main", fixture.RequestUris.Single().Query);
+        Assert.AreEqual("team/202", result.RepositoryNameWithNamespace);
+        Assert.AreEqual("?ref=main", fixture.RequestUris.First().Query);
+        CollectionAssert.AreEqual(new[] { "/projects/900/repository/files/settings/blackbird.json/raw", "/projects/202" },
+            fixture.RequestPaths);
+    }
+
+    [TestMethod]
+    [DataRow(HttpStatusCode.NotFound)]
+    [DataRow(HttpStatusCode.Forbidden)]
+    public async Task GetStillReturnsConfigurationWhenSourceRepositoryIsUnavailable(HttpStatusCode status)
+    {
+        var fixture = new Fixture(Entry(101));
+        fixture.Route = (_, path) => path == "/projects/101" ? GitLabTestData.Json("{}", status) : null;
+
+        var result = await fixture.Actions.Get(ActionRepository, ActionBranch, ActionPath, new());
+
+        Assert.AreEqual(101, result.RepositoryId);
+        Assert.IsNull(result.RepositoryNameWithNamespace);
+        StringAssert.Contains(fixture.Warnings.Single(), "101");
     }
 
     [TestMethod]
@@ -204,6 +224,7 @@ public class RepositoryConfigurationTests
             fixture.Actions.Get(ActionRepository, ActionBranch, ActionPath, new()));
 
         StringAssert.Contains(exception.Message, "Multiple configurations match");
+        Assert.AreEqual(1, fixture.RequestUris.Count);
         Assert.AreEqual(0, fixture.Files.Uploads.Count);
     }
 
@@ -318,18 +339,61 @@ public class RepositoryConfigurationTests
     }
 
     [TestMethod]
+    public async Task QuietPollOnlyRequestsEventsOncePerDueRepositoryAcrossBranchesAndMasks()
+    {
+        const string config = "/projects/900/repository/files/settings/blackbird.json/raw";
+        var delayed = Entry(303);
+        delayed["minPollingIntervalMinutes"] = 60;
+        var fixture = new Fixture(Entry(101), Entry(101, branch: "release"), Entry(101, mask: "other/[LOCALE].po"),
+            Entry(202), delayed, Entry(404, enabled: false));
+        fixture.Route = (_, path) => path.EndsWith("/events") ? Json(Array.Empty<object>()) : null;
+
+        var baseline = await fixture.Poll();
+        Assert.IsFalse(baseline.FlyBird);
+        CollectionAssert.AreEqual(new[] { config }, fixture.RequestPaths);
+
+        fixture.Now = Baseline.AddMinutes(1);
+        var quiet = await fixture.Poll(baseline.Memory);
+
+        Assert.IsFalse(quiet.FlyBird);
+        Assert.IsNull(quiet.Result);
+        CollectionAssert.AreEqual(new[] { config, "/projects/101/events", "/projects/202/events" },
+            fixture.RequestPaths.Skip(1).ToArray());
+        Assert.IsTrue(quiet.Memory!.Repositories[101].Watches.All(w => w.LastCompletedScanUtc == fixture.Now));
+        Assert.AreEqual(Baseline, quiet.Memory.Repositories[303].Watches.Single().LastCompletedScanUtc);
+        Assert.AreEqual(0, fixture.Warnings.Count);
+    }
+
+    [TestMethod]
+    public async Task UnrelatedAndAlreadyProcessedPushesDoNotRequestRepositoryDetails()
+    {
+        var fixture = new Fixture(Entry(101, branch: "release"), Entry(202, mask: "other/[LOCALE].po"));
+        var baseline = await fixture.Poll();
+        fixture.Now = Baseline.AddMinutes(1);
+        var first = await fixture.Poll(baseline.Memory);
+
+        Assert.IsFalse(first.FlyBird);
+        CollectionAssert.AreEqual(new[] { "/projects/101/events", "/projects/202/events",
+            "/projects/202/repository/compare", "/projects/202/repository/commits/edit/diff" },
+            fixture.RequestPaths.Skip(2).ToArray());
+        var count = fixture.RequestPaths.Count;
+        fixture.Now = Baseline.AddMinutes(2);
+        var second = await fixture.Poll(first.Memory);
+
+        Assert.IsFalse(second.FlyBird);
+        CollectionAssert.AreEqual(new[] { "/projects/900/repository/files/settings/blackbird.json/raw",
+            "/projects/101/events", "/projects/202/events" }, fixture.RequestPaths.Skip(count).ToArray());
+    }
+
+    [TestMethod]
     public async Task PollWarnsAboutUnavailableResourcesAndContinuesWithEnabledRepositories()
     {
-        var fixture = new Fixture(
-            Entry(101), Entry(102), Entry(103, branch: "missing"), Entry(104, mask: "missing/[LOCALE].po"),
-            Entry(105, enabled: false), Entry(106), Entry(107));
-        fixture.Route = (method, path) => (method.Method, path) switch
+        var fixture = new Fixture(Entry(101), Entry(101, branch: "release"), Entry(102), Entry(106), Entry(107));
+        fixture.Route = (_, path) => path switch
         {
-            ("GET", "/projects/101") => GitLabTestData.Json("{}", HttpStatusCode.NotFound),
-            ("GET", "/projects/102") => GitLabTestData.Json("{}", HttpStatusCode.Forbidden),
-            ("GET", "/projects/103/repository/branches/missing") => GitLabTestData.Json("{}", HttpStatusCode.NotFound),
-            ("HEAD", "/projects/104/repository/files/missing/en.po") => GitLabTestData.Json("{}", HttpStatusCode.NotFound),
-            ("GET", "/projects/106/events") => GitLabTestData.Json("{}", HttpStatusCode.Forbidden),
+            "/projects/101/events" => GitLabTestData.Json("{}", HttpStatusCode.NotFound),
+            "/projects/102" => GitLabTestData.Json("{}", HttpStatusCode.Forbidden),
+            "/projects/106/events" => GitLabTestData.Json("{}", HttpStatusCode.Forbidden),
             _ => null
         };
         var baseline = await fixture.Poll();
@@ -343,10 +407,10 @@ public class RepositoryConfigurationTests
         Assert.AreEqual(107, next.Result.Single().RepositoryId);
         Assert.IsTrue(fixture.Warnings.Any(warning => warning.Contains("Repository 101 was not found or is inaccessible")));
         Assert.IsTrue(fixture.Warnings.Any(warning => warning.Contains("No read permission for repository 102")));
-        Assert.IsTrue(fixture.Warnings.Any(warning => warning.Contains("Branch 'missing' does not exist in repository 103")));
-        Assert.IsTrue(fixture.Warnings.Any(warning => warning.Contains("Source file 'missing/en.po'") && warning.Contains("104")));
         Assert.IsTrue(fixture.Warnings.Any(warning => warning.Contains("Repository 106 was not found or is inaccessible")));
-        Assert.IsFalse(fixture.RequestPaths.Any(path => path.StartsWith("/projects/105")));
+        Assert.AreEqual(3, fixture.Warnings.Count);
+        Assert.AreEqual(1, fixture.RequestPaths.Count(path => path == "/projects/101/events"));
+        Assert.AreEqual(Baseline, next.Memory.Repositories[102].Watches.Single().LastCompletedScanUtc);
         Assert.AreEqual(fixture.Now, next.Memory.Repositories[106].LastCheckedUtc);
         Assert.AreEqual(Baseline, next.Memory.Repositories[106].Watches.Single().LastCompletedScanUtc);
     }
@@ -378,6 +442,10 @@ public class RepositoryConfigurationTests
         Assert.IsTrue(next.FlyBird);
         Assert.IsNotNull(next.Result);
         Assert.AreEqual(2, next.Result.Count);
+        Assert.AreEqual(1, fixture.RequestPaths.Count(path => path == "/projects/101/events"));
+        Assert.AreEqual(1, fixture.RequestPaths.Count(path => path == "/projects/101"));
+        Assert.IsTrue(next.Result.All(flight => flight.RepositoryNameWithNamespace == "team/101" &&
+            flight.Pushes.Single().RepositoryNameWithNamespace == "team/101"));
         CollectionAssert.AreEqual(new[] { "edit-one", "edit-two" }, next.Result.Single(result => result.FileMask == Mask)
             .Pushes.Single().Commits.Select(commit => commit.Hash).ToArray());
         Assert.AreEqual("edit-one", next.Result.Single(result => result.FileMask != Mask)
@@ -508,6 +576,10 @@ public class RepositoryConfigurationTests
 
         Assert.IsNotNull(second.Result);
         CollectionAssert.AreEqual(new[] { 202, 101 }, second.Result.Select(result => result.RepositoryId).ToArray());
+        CollectionAssert.AreEqual(new[] { "team/202", "team/101" },
+            second.Result.Select(result => result.RepositoryNameWithNamespace).ToArray());
+        Assert.IsTrue(second.Result.All(result => result.Pushes.All(push =>
+            push.RepositoryNameWithNamespace == result.RepositoryNameWithNamespace)));
         Assert.AreEqual(masks[^1], second.Result[1].FileMask);
         CollectionAssert.AreEqual(new[] { "/projects/202", "/projects/101" }, fixture.RequestPaths
             .Skip(countBeforeSecondScan).Where(path => path is "/projects/101" or "/projects/202").ToArray());
@@ -692,6 +764,7 @@ public class RepositoryConfigurationTests
             SearchRepositoryId = repositoryId!, Branch = "secondary", FileMask = Mask
         });
         Assert.AreEqual("secondary", get.Branch);
+        Assert.IsFalse(string.IsNullOrWhiteSpace(get.RepositoryNameWithNamespace));
         var search = await actions.Search(actionRepository, ActionBranch, actionPath, new() { ContainsTargetLocale = "fr" });
         Assert.AreEqual(2, search.Configurations.Count);
         var nested = await actions.Search(actionRepository, ActionBranch, actionPath, new() { ContainsMetadata = "Sandbox alternate" });
@@ -706,6 +779,9 @@ public class RepositoryConfigurationTests
         Assert.IsTrue(second.FlyBird, string.Join(Environment.NewLine, warnings));
         Assert.IsNotNull(second.Result);
         Assert.AreEqual(4, second.Result.Count);
+        var matchingFlight = second.Result.Single(result => result.RepositoryId == get.RepositoryId &&
+            result.Branch == get.Branch && result.FileMask == get.FileMask);
+        Assert.AreEqual(get.RepositoryNameWithNamespace, matchingFlight.RepositoryNameWithNamespace);
         Assert.AreEqual(2, second.Result.Select(result => result.RepositoryId).Distinct().Count());
         Assert.AreEqual(2, second.Result.Select(result => result.Branch).Distinct().Count());
         Assert.IsTrue(second.Result.All(result => result.Pushes.Single().Commits.Count() == 1));
@@ -792,7 +868,6 @@ public class RepositoryConfigurationTests
             return path switch
             {
                 _ when segments.Length == 3 => Json(new { path_with_namespace = $"team/{projectId}" }),
-                _ when path.Contains("/branches/") || request.Method == HttpMethod.Head => Json(new { }),
                 _ when path.EndsWith("/events") => Json(new[] { Push(projectId, 10, "main") }),
                 _ when path.EndsWith("/compare") => Json(new { commits = new[] { new { id = "edit", message = "change" } } }),
                 _ when path.EndsWith("/diff") => Json(new[] { Diff("locales/en.po") }),

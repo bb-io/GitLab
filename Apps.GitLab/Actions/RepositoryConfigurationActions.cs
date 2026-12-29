@@ -16,7 +16,7 @@ public class RepositoryConfigurationActions(InvocationContext context, IFileMana
     internal BlackbirdGitlabClient? ClientOverride { private get; init; }
 
     [Action("Get repository configuration", Description = "Get a single configuration matching the supplied search fields")]
-    public async Task<RepositoryConfigurationOutput> Get(
+    public async Task<RepositoryConfigurationDetails> Get(
         [ActionParameter] ConfigurationRepositoryInput repository,
         [ActionParameter] ConfigurationBranchInput branch,
         [ActionParameter] ConfigurationPathInput file,
@@ -31,7 +31,7 @@ public class RepositoryConfigurationActions(InvocationContext context, IFileMana
         return matches.Length switch
         {
             0 => throw new PluginMisconfigurationException("No configuration matches the supplied search fields."),
-            1 => await reader.ToOutput(matches[0]),
+            1 => await reader.ToDetails(matches[0]),
             _ => throw new PluginMisconfigurationException(
                 "Multiple configurations match. Supply more specific search filters to select one configuration.")
         };
